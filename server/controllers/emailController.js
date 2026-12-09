@@ -15,7 +15,12 @@ const sendLeadReply = async (req, res) => {
     }
 
     // Find lead
-    const lead = await Lead.findById(id);
+    const lead = await Lead.findOne({
+  _id: id,
+  ...(req.user.role === "employee"
+    ? { assignedUser: req.user._id }
+    : {}),
+});
 
     if (!lead) {
       return res.status(404).json({

@@ -2,7 +2,24 @@
 const mongoose = require("mongoose");
 const Notification = require("../models/Notification");
 
+// Employee ownership filter.
+// New notifications use assignedUser.
+// Older task notifications can still use assignedTo.
+const getNotificationAccessFilter = (user) => {
+    if (user.role !== "employee") {
+        return {};
+    }
 
+    return {
+        $or: [
+            { assignedUser: user._id },
+            {
+                assignedUser: null,
+                assignedTo: user.name,
+            },
+        ],
+    };
+};
 
 // POST /api/notifications
 const createNotification = async (req, res) => {
@@ -12,27 +29,60 @@ const createNotification = async (req, res) => {
             message,
             type,
             task,
+            followUp,
+            assignedUser,
             assignedTo,
         } = req.body;
 
-        if (!title || !message) {
+        if (!title || !message || (!assignedUser && !assignedTo)) {
             return res.status(400).json({
                 success: false,
-                message: "Title and message are required.",
+                message: "Title, message and employee assignment are required.",
             });
         }
 
-        // Generate a unique key for each task reminder type
+        if (
+            assignedUser &&
+            !mongoose.Types.ObjectId.isValid(assignedUser)
+        ) {
+            return res.status(400).json({
+                success: false,
+                message: "Invalid assigned employee ID.",
+            });
+        }
+
+        if (task && !mongoose.Types.ObjectId.isValid(task)) {
+            return res.status(400).json({
+                success: false,
+                message: "Invalid task ID.",
+            });
+        }
+
+        if (followUp && !mongoose.Types.ObjectId.isValid(followUp)) {
+            return res.status(400).json({
+                success: false,
+                message: "Invalid follow-up ID.",
+            });
+        }
+
+        const notificationType = type || "system";
+
         const reminderKey =
-            task && type && type !== "system"
-                ? `${task}:${type}`
+            notificationType !== "system"
+                ? task
+                    ? `${task}:${notificationType}`
+                    : followUp
+                        ? `${followUp}:${notificationType}`
+                        : undefined
                 : undefined;
 
         const notification = await Notification.create({
             title,
             message,
-            type: type || "system",
+            type: notificationType,
             task: task || null,
+            followUp: followUp || null,
+            assignedUser: assignedUser || null,
             assignedTo: assignedTo || "",
             reminderKey,
         });
@@ -45,7 +95,6 @@ const createNotification = async (req, res) => {
         });
 
     } catch (error) {
-        // Prevent duplicate reminder notifications
         if (
             error.code === 11000 &&
             error.keyPattern?.reminderKey
@@ -66,8 +115,6 @@ const createNotification = async (req, res) => {
     }
 };
 
-
-
 // GET /api/notifications
 const getNotifications = async (req, res) => {
     try {
@@ -77,7 +124,8 @@ const getNotifications = async (req, res) => {
             limit = 20,
         } = req.query;
 
-        const filter = {};
+        const accessFilter = getNotificationAccessFilter(req.user);
+        const filter = { ...accessFilter };
 
         if (isRead === "true") {
             filter.isRead = true;
@@ -94,6 +142,11 @@ const getNotifications = async (req, res) => {
         const [notifications, total, unreadCount] = await Promise.all([
             Notification.find(filter)
                 .populate("task", "title dueDate status priority")
+                .populate(
+                    "followUp",
+                    "followUpType scheduledAt status notes outcome"
+                )
+                .populate("assignedUser", "name email")
                 .sort({ createdAt: -1 })
                 .skip((pageNumber - 1) * limitNumber)
                 .limit(limitNumber)
@@ -101,10 +154,15 @@ const getNotifications = async (req, res) => {
 
             Notification.countDocuments(filter),
 
-            Notification.countDocuments({ isRead: false }),
+            Notification.countDocuments({
+                $and: [
+                    accessFilter,
+                    { isRead: false },
+                ],
+            }),
         ]);
 
-        res.status(200).json({
+        return res.status(200).json({
             success: true,
             notifications,
             total,
@@ -112,10 +170,11 @@ const getNotifications = async (req, res) => {
             currentPage: pageNumber,
             totalPages: Math.ceil(total / limitNumber),
         });
+
     } catch (error) {
         console.error("Get notifications error:", error);
 
-        res.status(500).json({
+        return res.status(500).json({
             success: false,
             message: "Unable to fetch notifications.",
         });
@@ -134,8 +193,11 @@ const markAsRead = async (req, res) => {
             });
         }
 
-        const notification = await Notification.findByIdAndUpdate(
-            id,
+        const notification = await Notification.findOneAndUpdate(
+            {
+                _id: id,
+                ...getNotificationAccessFilter(req.user),
+            },
             {
                 isRead: true,
                 readAt: new Date(),
@@ -150,15 +212,16 @@ const markAsRead = async (req, res) => {
             });
         }
 
-        res.status(200).json({
+        return res.status(200).json({
             success: true,
             message: "Notification marked as read.",
             notification,
         });
+
     } catch (error) {
         console.error("Mark notification read error:", error);
 
-        res.status(500).json({
+        return res.status(500).json({
             success: false,
             message: "Unable to update notification.",
         });
@@ -169,7 +232,10 @@ const markAsRead = async (req, res) => {
 const markAllAsRead = async (req, res) => {
     try {
         await Notification.updateMany(
-            { isRead: false },
+            {
+                isRead: false,
+                ...getNotificationAccessFilter(req.user),
+            },
             {
                 $set: {
                     isRead: true,
@@ -178,14 +244,15 @@ const markAllAsRead = async (req, res) => {
             }
         );
 
-        res.status(200).json({
+        return res.status(200).json({
             success: true,
-            message: "All notifications marked as read.",
+            message: "Notifications marked as read.",
         });
+
     } catch (error) {
         console.error("Mark all notifications read error:", error);
 
-        res.status(500).json({
+        return res.status(500).json({
             success: false,
             message: "Unable to update notifications.",
         });
@@ -204,7 +271,10 @@ const deleteNotification = async (req, res) => {
             });
         }
 
-        const notification = await Notification.findByIdAndDelete(id);
+        const notification = await Notification.findOneAndDelete({
+            _id: id,
+            ...getNotificationAccessFilter(req.user),
+        });
 
         if (!notification) {
             return res.status(404).json({
@@ -213,14 +283,15 @@ const deleteNotification = async (req, res) => {
             });
         }
 
-        res.status(200).json({
+        return res.status(200).json({
             success: true,
             message: "Notification deleted successfully.",
         });
+
     } catch (error) {
         console.error("Delete notification error:", error);
 
-        res.status(500).json({
+        return res.status(500).json({
             success: false,
             message: "Unable to delete notification.",
         });

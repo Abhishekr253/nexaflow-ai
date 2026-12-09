@@ -2,6 +2,10 @@
 const express = require("express");
 const router = express.Router();
 
+const { protect, authorizeRoles } = require("../middleware/authMiddleware");
+
+router.use(protect);
+
 const {
     getAllLeads,
     getLeadStats,
@@ -32,7 +36,7 @@ router.post("/:id/send-reply", sendLeadReply);
 // Lead updates
 router.patch("/:id", updateLead);
 router.patch("/:id/status", updateLeadStatus);
-router.patch("/:id/assign", assignLead);
+router.patch("/:id/assign", authorizeRoles("admin"), assignLead);
 
 // Lead details
 router.get("/:id", getLeadById);
@@ -41,6 +45,6 @@ router.get("/:id", getLeadById);
 router.get("/:id/activities", getLeadActivities);
 
 // Delete lead
-router.delete("/:id", deleteLead);
+router.delete("/:id", authorizeRoles("admin"), deleteLead); 
 
 module.exports = router;

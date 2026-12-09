@@ -1,6 +1,5 @@
 
 const express = require("express");
-
 const router = express.Router();
 
 const {
@@ -11,18 +10,18 @@ const {
     deleteNotification,
 } = require("../controllers/notificationController");
 
-// Get notifications and unread count
+const { protect } = require("../middleware/authMiddleware");
+const { requireN8nSecret } = require("../middleware/n8nAuthMiddleware");
+
+// n8n uses its dedicated secret to create notifications.
+router.post("/", requireN8nSecret, createNotification);
+
+// Dashboard notification actions require a logged-in user.
+router.use(protect);
+
 router.get("/", getNotifications);
-
-router.post("/", createNotification);
-
-// Mark all notifications as read
 router.patch("/read-all", markAllAsRead);
-
-// Mark one notification as read
 router.patch("/:id/read", markAsRead);
-
-// Delete notification
 router.delete("/:id", deleteNotification);
 
 module.exports = router;
